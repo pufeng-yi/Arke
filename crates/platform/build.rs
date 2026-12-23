@@ -16,11 +16,21 @@ const DELAY_LOADED: &[&str] = &[
 ];
 
 fn main() {
-    // Only this file decides the output; without the line Cargo reruns the script whenever any
-    // file of the crate changes.
     println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
+    }
+    #[cfg(target_env = "msvc")]
+    {
+        let path = "src/windows/video/bridge.cpp";
+        println!("cargo:rerun-if-changed={path}");
+        cc::Build::new()
+            .cpp(true)
+            .file(path)
+            .flag("/std:c++17")
+            .flag("/EHsc")
+            .flag("/utf-8")
+            .compile("arke_compat");
     }
     for dll in DELAY_LOADED {
         println!("cargo:rustc-link-arg=/DELAYLOAD:{dll}");

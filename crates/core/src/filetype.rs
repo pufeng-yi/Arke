@@ -112,7 +112,10 @@ pub fn kind_for_extension(ext: &str) -> FileKind {
         | "cur" | "svg" | "heic" | "heif" | "avif" | "jxl" | "psd" => FileKind::Image,
         // Camera raw files (#333), shown by the preview they carry.
         ext if crate::raw::is_raw_extension(ext) => FileKind::Image,
-        "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg" => {
+        "mp4" | "mkv" | "mov" | "avi" | "wmv" | "webm" | "flv" | "m4v" | "mpg" | "mpeg"
+        | "asf" | "mxf" | "mts" | "m2ts" | "m2t" | "m2v" | "m1v" | "vob" | "vro"
+        | "rm" | "rmvb" | "ogv" | "divx" | "3gp" | "3g2" | "f4v" | "dv" | "h264"
+        | "264" | "hevc" | "h265" | "265" | "ivf" | "y4m" | "qt" | "mpe" => {
             FileKind::Video
         }
         "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "wma" | "opus" | "aiff" => FileKind::Audio,
@@ -269,7 +272,7 @@ pub fn maybe_untyped(entry: &Entry) -> bool {
     entry.kind == EntryKind::File
         && !entry.is_cloud_placeholder()
         && entry.size > 0
-        && entry.extension().is_empty()
+        && matches!(entry.extension(), "" | "dat")
 }
 
 /// A `.mod` file that isn't a Go module file may be a camcorder's video (an MPEG program stream)
@@ -321,6 +324,9 @@ pub fn kind_of_content(head: &[u8]) -> FileKind {
     }
     if at(0, b"\x1a\x45\xdf\xa3")
         || riff(b"AVI ")
+        || riff(b"CDXA")
+        || at(0, b"FLV\x01")
+        || at(0, b".RMF")
         || at(0, b"\0\0\x01\xba")
         || is_transport_stream(head)
     {
@@ -381,6 +387,13 @@ pub fn sniffed_kind(fs: &dyn Fs, path: &Path, entry: &Entry) -> FileKind {
             match kind_of_content(&head) {
                 found @ (FileKind::Video | FileKind::Text | FileKind::Code) => found,
                 _ => file_kind(entry),
+            }
+        } else if entry.extension() == "dat" {
+            // Data files keep their regular classification unless this is a video.
+            if kind_of_content(&head) == FileKind::Video {
+                FileKind::Video
+            } else {
+                file_kind(entry)
             }
         } else if !stream {
             kind_of_content(&head)

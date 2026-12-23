@@ -3,7 +3,11 @@
 <h1 align="center">Arke</h1>
 
 <p align="center"><b>A file explorer for Windows that never freezes.</b><br>
-GPU-rendered, written in Rust, one small exe.</p>
+GPU-rendered, written in Rust.</p>
+
+> **Unofficial video-enhanced branch for Windows x64.** Space previews can use FFmpeg.
+> Keep the `video` folder next to `arke.exe`. Follow the [build guide](docs/video-enhanced.md)
+> to compile this branch and its decoder. The upstream downloads below provide standard Arke.
 
 <p align="center">
   <a href="https://github.com/Koimsurai/Arke/releases"><img src="https://img.shields.io/github/v/release/Koimsurai/Arke?label=version&color=c2410c" alt="Latest release"></a>

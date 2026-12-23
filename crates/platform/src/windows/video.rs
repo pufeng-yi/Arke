@@ -13,6 +13,8 @@
 //! them with GPUI's `SharedTexture` surface. Like Firefox, Arke never sees the decoder's own
 //! surfaces.
 
+mod compat;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -205,6 +207,8 @@ struct Slot {
 
 /// A video being played in this process. Dropping it stops playback and releases everything.
 pub struct Player {
+    // Optional local decoder, dropped before COM.
+    compat: Option<compat::Decoder>,
     engine: IMFMediaEngine,
     events: flume::Receiver<u32>,
     ring: Vec<Slot>,
@@ -282,6 +286,11 @@ impl Player {
         // SAFETY: the attributes made above; no flags (frame-server mode: no window is given).
         let engine =
             unsafe { factory.CreateInstance(0, &attributes) }.map_err(media("media engine"))?;
+        // Release temporary COM references before the player takes ownership of the
+        // apartment. A failed decoder open can drop the player inside this function.
+        drop(factory);
+        drop(attributes);
+        drop(notify);
         // SAFETY: plain property setter on the engine.
         unsafe { engine.SetAutoPlay(false) }.map_err(media("media engine"))?;
         // Sound on at full volume until Arke says otherwise, whatever the engine's defaults.
@@ -289,11 +298,8 @@ impl Player {
         unsafe { engine.SetMuted(false) }.map_err(media("media engine"))?;
         // SAFETY: as above.
         unsafe { engine.SetVolume(1.) }.map_err(media("media engine"))?;
-        let source = BSTR::from(request.path.as_os_str().to_string_lossy().as_ref());
-        // SAFETY: the engine copies the string; setting the source starts loading it.
-        unsafe { engine.SetSource(&source) }.map_err(media("source"))?;
-
         let mut player = Self {
+            compat: None,
             engine,
             events,
             ring: Vec::new(),
@@ -310,10 +316,44 @@ impl Player {
             _mf: mf,
             _com: com,
         };
+        let open_compat = |mut player: Self| -> Result<(Self, Opened), VideoError> {
+            let decoder = compat::Decoder::open(request.path, player.max)?;
+            player.pending.clear();
+            let (width, height) = decoder.size;
+            let duration = decoder.duration;
+            let has_audio = decoder.audio;
+            player.width = width;
+            player.height = height;
+            player.compat = Some(decoder);
+            let handles = player.make_ring()?;
+            let opened = Opened {
+                width,
+                height,
+                duration,
+                has_audio,
+                handles,
+                adapter_luid,
+            };
+            Ok((player, opened))
+        };
+        let route = compat::route(request.path);
+        if route == compat::Route::Compat {
+            return open_compat(player);
+        }
+        let source = BSTR::from(request.path.as_os_str().to_string_lossy().as_ref());
+        // SAFETY: the engine copies the string; setting the source starts loading it.
+        let loading = unsafe { player.engine.SetSource(&source) }.map_err(media("source"));
         // A failed open names the file's size and how long it took, to tell a slow read (a big
         // file on a slow or scanned disk) from a codec the engine doesn't have (#1383).
         let began = Instant::now();
-        player.wait_for_metadata().map_err(|err| match err {
+        let loaded = loading.and_then(|()| player.wait_for_metadata());
+        if route == compat::Route::TryNative
+            && (matches!(&loaded, Err(VideoError::Media(_)))
+                || (loaded.is_ok() && player.native_size().unwrap_or_default() == (0, 0)))
+        {
+            return open_compat(player);
+        }
+        loaded.map_err(|err| match err {
             VideoError::Media(text) => {
                 let bytes = std::fs::metadata(request.path).map_or(0, |m| m.len());
                 VideoError::Media(format!(
@@ -511,6 +551,9 @@ impl Player {
 
     /// Plays from where it is (from the start after the end).
     pub fn play(&self) {
+        if let Some(compat) = &self.compat {
+            return compat.play();
+        }
         // SAFETY: plain call on the engine.
         if let Err(err) = unsafe { self.engine.Play() } {
             log::info!("video: play: {err}");
@@ -519,6 +562,9 @@ impl Player {
 
     /// Pauses where it is.
     pub fn pause(&self) {
+        if let Some(compat) = &self.compat {
+            return compat.pause();
+        }
         // SAFETY: plain call on the engine.
         if let Err(err) = unsafe { self.engine.Pause() } {
             log::info!("video: pause: {err}");
@@ -527,6 +573,9 @@ impl Player {
 
     /// Goes to `seconds` from the start (clamped to the video).
     pub fn seek(&self, seconds: f64) {
+        if let Some(compat) = &self.compat {
+            return compat.seek(seconds);
+        }
         // SAFETY: plain getter on the engine.
         let duration = unsafe { self.engine.GetDuration() };
         let to = if duration.is_finite() {
@@ -542,6 +591,9 @@ impl Player {
 
     /// The sound's volume, 0 (silent) to 1 (full).
     pub fn set_volume(&self, volume: f64) {
+        if let Some(compat) = &self.compat {
+            return compat.volume(volume);
+        }
         // SAFETY: plain call on the engine.
         if let Err(err) = unsafe { self.engine.SetVolume(volume.clamp(0., 1.)) } {
             log::info!("video: volume: {err}");
@@ -550,6 +602,9 @@ impl Player {
 
     /// Mutes or unmutes the sound, keeping the volume.
     pub fn set_muted(&self, muted: bool) {
+        if let Some(compat) = &self.compat {
+            return compat.mute(muted);
+        }
         // SAFETY: plain call on the engine.
         if let Err(err) = unsafe { self.engine.SetMuted(muted) } {
             log::info!("video: mute: {err}");
@@ -558,12 +613,18 @@ impl Player {
 
     /// Where playback is, in seconds.
     pub fn position(&self) -> f64 {
+        if let Some(compat) = &self.compat {
+            return compat.position();
+        }
         // SAFETY: plain getter on the engine.
         unsafe { self.engine.GetCurrentTime() }
     }
 
     /// Whether the engine is playing (not paused, not at the end).
     pub fn playing(&self) -> bool {
+        if let Some(compat) = &self.compat {
+            return compat.playing();
+        }
         // SAFETY: plain getters on the engine.
         let paused = unsafe { self.engine.IsPaused() }.as_bool();
         // SAFETY: as above.
@@ -574,6 +635,10 @@ impl Player {
     /// What the engine reported since the last call, and size changes found while ticking.
     pub fn events(&mut self) -> Vec<PlayerEvent> {
         let mut events = std::mem::take(&mut self.pending);
+        if let Some(compat) = &mut self.compat {
+            events.extend(compat.event());
+            return events;
+        }
         let engine = self
             .events
             .try_iter()
@@ -617,9 +682,43 @@ impl Player {
         });
     }
 
+    // Feed the same surface and frame protocol as the built-in Media Foundation path.
+    fn tick_compat(&mut self) -> Option<(usize, f64)> {
+        let index = self.next;
+        let slot = self.ring.get(index)?;
+        let pixels = self.compat.as_mut()?.frame()?;
+        // SAFETY: the device lives for this player's lifetime.
+        let context = unsafe { self.device.GetImmediateContext() }.ok()?;
+        if !acquire(&slot.mutex, WRITE_WAIT_MS) {
+            return None;
+        }
+        // SAFETY: BGRA data covers the entire width x height texture. Its mutex is held,
+        // and UpdateSubresource copies the bytes before returning.
+        unsafe {
+            context.UpdateSubresource(
+                &slot.texture,
+                0,
+                None,
+                pixels.as_ptr().cast(),
+                self.width * 4,
+                0,
+            );
+        }
+        // SAFETY: release the same slot acquired above.
+        if let Err(err) = unsafe { slot.mutex.ReleaseSync(0) } {
+            log::debug!("video: releasing a compatibility texture: {err}");
+            return None;
+        }
+        self.next = (index + 1) % self.ring.len();
+        Some((index, self.position()))
+    }
+
     /// Copies the engine's frame into the next texture of the ring when it has a new one, and
     /// says which texture and where playback is. Called every few milliseconds while playing.
     pub fn tick(&mut self) -> Option<(usize, f64)> {
+        if self.compat.is_some() {
+            return self.tick_compat();
+        }
         let mut pts = 0i64;
         // SAFETY: the engine is valid and the out pointer a valid local. Called through the
         // vtable because the wrapper takes S_FALSE ("no new frame") for success.

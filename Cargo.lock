@@ -454,6 +454,7 @@ dependencies = [
  "arke-core",
  "arke-lang",
  "arke-remote",
+ "cc",
  "crc32fast",
  "encoding_rs",
  "flume",

@@ -3,7 +3,11 @@
 <h1 align="center">Arke</h1>
 
 <p align="center"><b>永远不卡的 Windows 文件管理器。</b><br>
-GPU 渲染，用 Rust 写成，只有一个小小的 exe。</p>
+GPU 渲染，用 Rust 写成。</p>
+
+> **Windows x64 视频增强分支（非官方）**。空格预览可使用 FFmpeg 解码。
+> 请按[构建说明](docs/video-enhanced.md#中文说明)编译，并将 `video` 文件夹保留在 `arke.exe` 旁边。
+> 下方官方链接下载的是标准版 Arke。
 
 <p align="center">
   <a href="https://github.com/Koimsurai/Arke/releases"><img src="https://img.shields.io/github/v/release/Koimsurai/Arke?label=version&color=c2410c" alt="最新版本"></a>
